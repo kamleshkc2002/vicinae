@@ -1,0 +1,41 @@
+cmake_minimum_required(VERSION 3.25)
+project(focus LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets WaylandClient)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(WL REQUIRED IMPORTED_TARGET wayland-client xkbcommon)
+set(src ${REPO}/src/server/src)
+set(wm ${src}/services/window-manager)
+include(${REPO}/cmake/Wayland.cmake)
+foreach(name ext-foreign-toplevel-list ext-workspace)
+  wayland_system_protocol(xml staging/${name}/${name}-v1.xml)
+  wayland_generate_protocol(${xml})
+endforeach()
+foreach(name cosmic-workspace cosmic-toplevel-info cosmic-toplevel-management)
+  wayland_generate_protocol(${REPO}/src/wayland-protocols/${name}-unstable-v1.xml)
+endforeach()
+add_library(common STATIC ${SRCS} ${wm}/abstract-window-manager.hpp ${wm}/abstract-wayland-window-manager.cpp ${src}/internal/wayland/output-tracker.cpp ${REPO}/src/lib/xdgpp/xdgpp/env/env.cpp)
+target_include_directories(common PUBLIC ${src} ${src}/utils ${REPO}/src/lib/xdgpp ${CMAKE_CURRENT_BINARY_DIR})
+set(paste ${src}/services/paste)
+target_sources(common PRIVATE ${paste}/wayland-paste.cpp)
+target_include_directories(common PUBLIC ${paste})
+target_link_libraries(common PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets Qt6::WaylandClient PkgConfig::WL)
+qt6_generate_wayland_protocol_client_sources(common PRIVATE_CODE FILES
+  ${REPO}/src/wayland-protocols/virtual-keyboard-unstable-v1.xml
+  ${REPO}/src/wayland-protocols/fake-input.xml)
+# Compile the actual handoff decisions, timing, and own-window filtering without the full launcher.
+execute_process(COMMAND sed -n
+  "/^static constexpr int /p; /^static bool pasteTargetFocused()/,/^}/p; /^void PasteService::beginPaste()/,/^}/p; /^void PasteService::waitForFocusAndPaste()/,/^}/p"
+  ${paste}/paste-service.cpp OUTPUT_FILE ${CMAKE_CURRENT_BINARY_DIR}/timing.inc COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND sed -n
+  "/^AbstractWindowManager .WindowManager::provider()/p; /^bool isOwnWindow(/,/^}/p; /^AbstractWindowManager::WindowPtr WindowManager::focusedForeignWindow()/,/^}/p"
+  ${wm}/window-manager.cpp OUTPUT_FILE ${CMAKE_CURRENT_BINARY_DIR}/focus.inc COMMAND_ERROR_IS_FATAL ANY)
+function(probe target dir)
+  add_executable(${target} probe.cpp ${dir}/cosmic.cpp ${dir}/cosmic-toplevel-state.cpp)
+  target_include_directories(${target} PRIVATE ${dir})
+  target_link_libraries(${target} PRIVATE common)
+endfunction()
+probe(before ${CMAKE_CURRENT_SOURCE_DIR}/baseline)
+probe(after ${wm}/cosmic)
